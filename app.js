@@ -632,11 +632,92 @@ async function commit(exId) {
 
 function closeEdit() { editCtx = null; $('editOverlay').classList.add('hidden'); }
 
+// ---- Progress chart: one point per training day, from the exercise's history ----
+// Metric picked per exercise: added weight > weight > seconds > bodyweight reps.
+function seriesFor(exId) {
+  const entries = HIST.filter(h => h.exId === exId).sort((a, b) => a.ts - b.ts);
+  if (!entries.length) return null;
+  const byDay = new Map();
+  for (const h of entries) byDay.set(todayKey(h.ts), h); // latest state per day wins
+  const metric =
+    entries.some(h => h.sets.some(s => s.add != null)) ? 'add' :
+    entries.some(h => h.sets.some(s => s.w != null)) ? 'w' :
+    entries.some(h => h.sets.some(s => s.sec != null)) ? 'sec' : 'reps';
+  const pts = [];
+  for (const h of byDay.values()) {
+    let v = null;
+    for (const s of h.sets) {
+      const x = metric === 'add' ? s.add : metric === 'w' ? s.w :
+                metric === 'sec' ? s.sec : (s.bw ? s.reps : null);
+      if (x != null && (v == null || x > v)) v = x;
+    }
+    if (v == null) continue;
+    // For weighted lines, the dot says whether that session earned the bump —
+    // the same signal as the ↑ hit-target hint. Label = worst reps at the top weight.
+    let hit = null, reps = null;
+    if (metric === 'w' || metric === 'add') {
+      const top = h.sets.filter(s => (metric === 'w' ? s.w : s.add) === v && s.drop == null);
+      hit = hitTarget(h.sets);
+      const missed = top.filter(s => s.reps != null && s.reps < DEFAULT_REPS).map(s => s.reps);
+      if (missed.length) reps = Math.min(...missed);
+    }
+    pts.push({ ts: h.ts, v, hit, reps });
+  }
+  pts.sort((a, b) => a.ts - b.ts);
+  return pts.length >= 2 ? { metric, pts } : null;
+}
+
+function chartHtml(series, color) {
+  const { metric, pts } = series;
+  // top pad fits weight labels above dots; bottom pad fits rep labels below
+  const W = 320, H = 112, PX = 9, PT = 22, PB = 16;
+  const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts;
+  let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v));
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.12;
+  lo -= pad; hi += pad;
+  const X = ts => PX + (W - 2 * PX) * ((ts - t0) / (t1 - t0));
+  const Y = v => H - PB - (H - PT - PB) * ((v - lo) / (hi - lo));
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.ts).toFixed(1)} ${Y(p.v).toFixed(1)}`).join('');
+  // Hollow = under target, filled = hit target (bump earned). Non-weighted series: plain dots.
+  const labels = pts.length <= 12;
+  const fmtV = v => `${metric === 'add' ? '+' : ''}${v}${metric === 'sec' ? 's' : metric === 'reps' ? ' reps' : ''}`;
+  const dots = pts.map((p, i) => {
+    const x = X(p.ts).toFixed(1), y = Y(p.v).toFixed(1);
+    const dot = p.hit === false
+      ? `<circle cx="${x}" cy="${y}" r="3.6" fill="#17171a" stroke="${color}" stroke-width="1.6"/>`
+      : `<circle cx="${x}" cy="${y}" r="3.6" fill="${color}"/>`;
+    const lab = labels && p.reps != null
+      ? `<text x="${x}" y="${(+y + 13).toFixed(1)}" text-anchor="middle" class="replab">${p.reps}</text>` : '';
+    // weight above the dot wherever the level changes, so the y-axis needs no ticks
+    const anchor = i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle';
+    const wlab = labels && (i === 0 || p.v !== pts[i - 1].v)
+      ? `<text x="${x}" y="${(+y - 8).toFixed(1)}" text-anchor="${anchor}" class="wlab" fill="${color}">${fmtV(p.v)}</text>` : '';
+    return dot + lab + wlab;
+  }).join('');
+  const last = pts[pts.length - 1];
+  const curTxt = fmtV(last.v) + (last.reps != null ? `(${last.reps})` : '');
+  const best = Math.max(...pts.map(p => p.v));
+  const d = last.v - pts[0].v;
+  const delta = `${d >= 0 ? '+' : '−'}${Math.abs(d)}${metric === 'sec' ? 's' : ''}`;
+  const legend = pts.some(p => p.hit != null)
+    ? `<div class="chartkey"><span class="kf" style="background:${color}"></span>hit target` +
+      `<span class="kh" style="border-color:${color}"></span>under — number is reps</div>` : '';
+  return `<svg viewBox="0 0 ${W} ${H}" class="exchart">` +
+    `<path d="${path}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.55"/>${dots}</svg>` +
+    legend +
+    `<div class="statrow"><b style="color:${color}">${curTxt}</b> now · best ${fmtV(best)} · ` +
+    `${delta} since ${fmtDate(t0)} · ${pts.length} sessions</div>`;
+}
+
 // ---- History sheet ----
 async function openHist(exId) {
   const ex = P.exercises[exId];
   $('histTitle').textContent = ex.name;
   $('histRaw').textContent = `note: "${ex.rawLine}"`;
+  const series = seriesFor(exId);
+  const slot = findSlot(exId);
+  $('histChart').innerHTML = series ? chartHtml(series, slot ? dayColor(slot.day.id) : '#e5b83d') : '';
   const list = $('histList');
   list.innerHTML = '';
   const entries = HIST.filter(h => h.exId === exId).sort((a, b) => b.ts - a.ts);
