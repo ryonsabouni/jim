@@ -296,3 +296,9 @@ button.danger {
 .cdayhead { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 700; }
 .cdayhead svg { display: block; }
 .cline { color: var(--dim); font-size: 13px; margin: 5px 0 0 22px; font-variant-numeric: tabular-nums; }
+
+.editctx { margin-top: 10px; }
+.editctx .chips { margin-top: 0; }
+.editctx .chip { cursor: default; padding: 5px 10px; font-size: 14px; }
+.editctx .chip.cur { border-color: var(--gold); color: var(--gold); background: rgba(229, 184, 61, 0.1); }
+.editctx .lastline { margin-top: 6px; }

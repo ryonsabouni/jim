@@ -227,7 +227,7 @@ function render() {
   const addBtn = document.createElement('button');
   addBtn.className = 'addex';
   addBtn.textContent = '＋ Add exercise';
-  addBtn.onclick = () => { $('addLine').value = ''; $('addOverlay').classList.remove('hidden'); $('addLine').focus(); };
+  addBtn.onclick = () => { $('addLine').value = ''; keepScroll(); $('addOverlay').classList.remove('hidden'); $('addLine').focus(); };
   main.appendChild(addBtn);
 }
 
@@ -521,6 +521,7 @@ function openExEdit(exId) {
   $('exEditTitle').textContent = `Edit ${ex.name}`;
   $('exName').value = ex.name;
   $('exNote').value = ex.note || '';
+  keepScroll();
   $('exEditOverlay').classList.remove('hidden');
   $('exName').focus();
 }
@@ -533,8 +534,8 @@ async function saveExEdit() {
   const note = $('exNote').value.trim();
   if (note) ex.note = note; else delete ex.note;
   await kvSet('program', P);
-  $('exEditOverlay').classList.add('hidden');
   render();
+  closeExEdit();
 }
 
 function openActions(exId) {
@@ -565,15 +566,50 @@ function openEdit(exId, idx) {
   const isNew = idx === -1;
   const base = isNew ? (ex.sets[ex.sets.length - 1] || null) : ex.sets[idx];
   editCtx = { exId, idx, mode: setMode(base, ex) };
-  $('editTitle').textContent = `${ex.name} — ${isNew ? 'new set' : 'set ' + (idx + 1)}`;
+  $('editTitle').textContent = isNew ? `${ex.name} — new set` : ex.name;
   $('fW').value = base ? (base.add != null ? base.add : base.w != null ? base.w : '') : '';
   $('fR').value = base && base.reps != null ? base.reps : '';
   $('fS').value = base && base.sec != null ? base.sec : '';
   $('fD').value = base && base.drop != null ? base.drop : '';
   $('delSet').style.display = isNew ? 'none' : '';
+  renderEditCtx();
   editOpenedAt = Date.now();
+  keepScroll();
   $('editOverlay').classList.remove('hidden');
   $('fW').focus();
+}
+
+// Build a set from the editor fields; null when there's nothing to save.
+function formSet() {
+  const { mode } = editCtx;
+  const w = numOrNull('fW'), r = numOrNull('fR'), sec = numOrNull('fS'), drop = numOrNull('fD');
+  if (w === null && r === null && sec === null) return null;
+  const s = {};
+  if (sec !== null) s.sec = sec;
+  if (w !== null) {
+    if (mode === 'add') s.add = w; else s.w = w;
+  }
+  if (mode === 'bw' && w === null) s.bw = 1;
+  if (r !== null) s.reps = r;
+  if (drop !== null && w !== null) s.drop = drop;
+  return s;
+}
+
+// The card being edited is usually hidden behind the sheet and keyboard, so the sheet
+// carries its own copy: every set, the one being edited highlighted and live as you type.
+function renderEditCtx() {
+  const { exId, idx } = editCtx;
+  const ex = P.exercises[exId];
+  const preview = formSet();
+  const sets = ex.sets.map(chipText);
+  let cur;
+  if (idx === -1) { sets.push(preview ? chipText(preview) : '＋'); cur = sets.length - 1; }
+  else { sets[idx] = chipText(preview || ex.sets[idx]); cur = idx; }
+  const chips = sets.map((t, i) => `<span class="chip${i === cur ? ' cur' : ''}">${t}</span>`).join('');
+  const last = lastEntryFor(exId);
+  const lastLine = last && last.sets.length
+    ? `<div class="lastline">last: ${last.sets.map(chipText).join(', ')} · ${fmtDate(last.ts)}</div>` : '';
+  $('editCtx').innerHTML = `<div class="chips">${chips}</div>${lastLine}`;
 }
 
 function numOrNull(id) {
@@ -584,19 +620,10 @@ function numOrNull(id) {
 }
 
 async function saveEdit() {
-  const { exId, idx, mode } = editCtx;
+  const { exId, idx } = editCtx;
   const ex = P.exercises[exId];
-  const w = numOrNull('fW'), r = numOrNull('fR'), sec = numOrNull('fS'), drop = numOrNull('fD');
-  if (w === null && r === null && sec === null) { closeEdit(); return; }
-
-  const s = {};
-  if (sec !== null) s.sec = sec;
-  if (w !== null) {
-    if (mode === 'add') s.add = w; else s.w = w;
-  }
-  if (mode === 'bw' && w === null) s.bw = 1;
-  if (r !== null) s.reps = r;
-  if (drop !== null && w !== null) s.drop = drop;
+  const s = formSet();
+  if (!s) { closeEdit(); return; }
 
   if (idx === -1) ex.sets.push(s); else ex.sets[idx] = s;
   await commit(exId);
@@ -630,7 +657,30 @@ async function commit(exId) {
   render();
 }
 
-function closeEdit() { editCtx = null; $('editOverlay').classList.add('hidden'); }
+function closeEdit() { editCtx = null; $('editOverlay').classList.add('hidden'); restoreScroll(); }
+
+// iOS pans the page to keep a focused input above the keyboard and never pans back,
+// so every sheet that raises the keyboard remembers the scroll position and restores it.
+let keptScroll = null;
+function keepScroll() { if (keptScroll == null) keptScroll = window.scrollY; }
+function restoreScroll() {
+  if (keptScroll == null) return;
+  const y = keptScroll;
+  keptScroll = null;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  const pin = () => window.scrollTo(0, y);
+  pin();
+  // the keyboard's dismiss animation finishes after this; re-pin while the viewport settles
+  const vv = window.visualViewport;
+  if (vv) {
+    vv.addEventListener('resize', pin);
+    setTimeout(() => vv.removeEventListener('resize', pin), 1000);
+  }
+  setTimeout(pin, 350);
+}
+
+function closeAdd() { $('addOverlay').classList.add('hidden'); restoreScroll(); }
+function closeExEdit() { $('exEditOverlay').classList.add('hidden'); restoreScroll(); }
 
 // ---- Progress chart: one point per training day, from the exercise's history ----
 // Metric picked per exercise: added weight > weight > seconds > bodyweight reps.
@@ -1092,6 +1142,7 @@ function closeData() { $('dataOverlay').classList.add('hidden'); }
 
 // ---- Wire up ----
 $('saveEdit').onclick = saveEdit;
+for (const id of ['fW', 'fR', 'fS', 'fD']) $(id).addEventListener('input', () => { if (editCtx) renderEditCtx(); });
 $('cancelEdit').onclick = closeEdit;
 $('delSet').onclick = deleteSet;
 $('closeHist').onclick = () => $('histOverlay').classList.add('hidden');
@@ -1106,15 +1157,15 @@ $('actUndo').onclick = async () => { const id = actCtx; closeActions(); await un
 $('actEdit').onclick = () => { const id = actCtx; closeActions(); openExEdit(id); };
 $('actRemove').onclick = async () => { const id = actCtx; closeActions(); await removeEx(id); };
 $('actCancel').onclick = closeActions;
-$('addCancel').onclick = () => $('addOverlay').classList.add('hidden');
+$('addCancel').onclick = closeAdd;
 $('addSave').onclick = async () => {
-  if (await addExercise($('addLine').value)) $('addOverlay').classList.add('hidden');
+  if (await addExercise($('addLine').value)) closeAdd();
 };
 $('addLine').onkeydown = e => { if (e.key === 'Enter') $('addSave').click(); };
-$('addOverlay').onclick = e => { if (e.target === $('addOverlay')) $('addOverlay').classList.add('hidden'); };
-$('exEditCancel').onclick = () => $('exEditOverlay').classList.add('hidden');
+$('addOverlay').onclick = e => { if (e.target === $('addOverlay')) closeAdd(); };
+$('exEditCancel').onclick = closeExEdit;
 $('exEditSave').onclick = saveExEdit;
-$('exEditOverlay').onclick = e => { if (e.target === $('exEditOverlay')) $('exEditOverlay').classList.add('hidden'); };
+$('exEditOverlay').onclick = e => { if (e.target === $('exEditOverlay')) closeExEdit(); };
 $('actOverlay').onclick = e => { if (e.target === $('actOverlay') && Date.now() - actOpenedAt > 400) closeActions(); };
 $('histOverlay').onclick = e => { if (e.target === $('histOverlay')) $('histOverlay').classList.add('hidden'); };
 $('eraseAll').onclick = async () => {
